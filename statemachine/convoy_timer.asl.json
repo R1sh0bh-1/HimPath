@@ -1,0 +1,36 @@
+{
+  "Comment": "HimPath dead-zone convoy crossing timer that alerts contacts if a driver misses check-in",
+  "StartAt": "WaitForExpectedCrossing",
+  "States": {
+    "WaitForExpectedCrossing": {
+      "Type": "Wait",
+      "SecondsPath": "$.wait_seconds",
+      "Next": "CheckCrossingStatus"
+    },
+    "CheckCrossingStatus": {
+      "Type": "Task",
+      "Resource": "${CheckCrossingFunctionArn}",
+      "ResultPath": "$.status_result",
+      "Next": "DidDriverCheckIn"
+    },
+    "DidDriverCheckIn": {
+      "Type": "Choice",
+      "Choices": [
+        {
+          "Variable": "$.status_result.status",
+          "StringEquals": "CHECKED_IN",
+          "Next": "CrossingSafe"
+        }
+      ],
+      "Default": "EscalateOverdueCrossing"
+    },
+    "CrossingSafe": {
+      "Type": "Succeed"
+    },
+    "EscalateOverdueCrossing": {
+      "Type": "Task",
+      "Resource": "${EscalateCrossingFunctionArn}",
+      "End": true
+    }
+  }
+}

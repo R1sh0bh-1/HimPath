@@ -1,0 +1,312 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Transform: AWS::Serverless-2016-10-31
+Description: HimPath - Winter black-ice, highway fog, and dead-zone convoy safety copilot
+
+Parameters:
+  AlertEmail:
+    Type: String
+    Default: ""
+    Description: Optional email address subscribed to overdue convoy SNS alerts
+  BedrockModelId:
+    Type: String
+    Default: amazon.nova-lite-v1:0
+
+Conditions:
+  HasAlertEmail: !Not [!Equals [!Ref AlertEmail, ""]]
+
+Globals:
+  Function:
+    Runtime: python3.12
+    Architectures:
+      - arm64
+    Timeout: 25
+    MemorySize: 512
+    Tracing: Active
+    Environment:
+      Variables:
+        HAZARDS_TABLE: !Ref HazardsTable
+        CROSSINGS_TABLE: !Ref CrossingsTable
+        MEDIA_BUCKET: !Ref MediaBucket
+        CONVOY_ALERT_TOPIC_ARN: !Ref ConvoyAlertTopic
+        BEDROCK_MODEL_ID: !Ref BedrockModelId
+        POWERTOOLS_SERVICE_NAME: himpath
+
+Resources:
+  HimPathApi:
+    Type: AWS::Serverless::HttpApi
+    Properties:
+      CorsConfiguration:
+        AllowOrigins:
+          - "*"
+        AllowMethods:
+          - GET
+          - POST
+          - OPTIONS
+        AllowHeaders:
+          - Content-Type
+          - Authorization
+
+  HazardsTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - AttributeName: hazard_id
+          AttributeType: S
+      KeySchema:
+        - AttributeName: hazard_id
+          KeyType: HASH
+      TimeToLiveSpecification:
+        AttributeName: ttl
+        Enabled: true
+
+  CrossingsTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - AttributeName: crossing_id
+          AttributeType: S
+      KeySchema:
+        - AttributeName: crossing_id
+          KeyType: HASH
+      TimeToLiveSpecification:
+        AttributeName: ttl
+        Enabled: true
+
+  MediaBucket:
+    Type: AWS::S3::Bucket
+    Properties:
+      CorsConfiguration:
+        CorsRules:
+          - AllowedOrigins:
+              - "*"
+            AllowedMethods:
+              - GET
+            AllowedHeaders:
+              - "*"
+            MaxAge: 3600
+      LifecycleConfiguration:
+        Rules:
+          - Id: ExpireTemporaryVoiceAndPhotos
+            Status: Enabled
+            ExpirationInDays: 7
+
+  ConvoyAlertTopic:
+    Type: AWS::SNS::Topic
+    Properties:
+      DisplayName: HimPath Convoy Alerts
+
+  ConvoyAlertSubscription:
+    Type: AWS::SNS::Subscription
+    Condition: HasAlertEmail
+    Properties:
+      TopicArn: !Ref ConvoyAlertTopic
+      Protocol: email
+      Endpoint: !Ref AlertEmail
+
+  ListCorridorsFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: backend/
+      Handler: handlers.route_risk.list_corridors_handler
+      Events:
+        GetCorridors:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref HimPathApi
+            Path: /corridors
+            Method: GET
+
+  RouteRiskFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: backend/
+      Handler: handlers.route_risk.route_risk_handler
+      Events:
+        PostRouteRisk:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref HimPathApi
+            Path: /route-risk
+            Method: POST
+
+  VoiceAlertFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: backend/
+      Handler: handlers.route_risk.voice_alert_handler
+      Policies:
+        - S3CrudPolicy:
+            BucketName: !Ref MediaBucket
+        - Statement:
+            Effect: Allow
+            Action:
+              - polly:SynthesizeSpeech
+            Resource: "*"
+      Events:
+        PostVoiceAlert:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref HimPathApi
+            Path: /voice-alert
+            Method: POST
+
+  ListHazardsFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: backend/
+      Handler: handlers.hazard_vision.list_hazards_handler
+      Policies:
+        - DynamoDBReadPolicy:
+            TableName: !Ref HazardsTable
+      Events:
+        GetHazards:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref HimPathApi
+            Path: /hazards
+            Method: GET
+
+  ReportHazardFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: backend/
+      Handler: handlers.hazard_vision.report_hazard_handler
+      Policies:
+        - DynamoDBCrudPolicy:
+            TableName: !Ref HazardsTable
+        - S3CrudPolicy:
+            BucketName: !Ref MediaBucket
+        - Statement:
+            Effect: Allow
+            Action:
+              - rekognition:DetectFaces
+              - rekognition:DetectLabels
+              - bedrock:InvokeModel
+            Resource: "*"
+      Events:
+        PostHazard:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref HimPathApi
+            Path: /hazards
+            Method: POST
+
+  CopilotFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: backend/
+      Handler: agent.copilot.copilot_handler
+      Timeout: 45
+      Policies:
+        - Statement:
+            Effect: Allow
+            Action:
+              - bedrock:InvokeModel
+              - bedrock:InvokeModelWithResponseStream
+            Resource: "*"
+      Events:
+        PostCopilot:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref HimPathApi
+            Path: /copilot
+            Method: POST
+
+  CheckCrossingFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: backend/
+      Handler: handlers.convoy_switch.check_crossing_step
+      Policies:
+        - DynamoDBReadPolicy:
+            TableName: !Ref CrossingsTable
+
+  EscalateCrossingFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: backend/
+      Handler: handlers.convoy_switch.escalate_crossing_step
+      Policies:
+        - DynamoDBCrudPolicy:
+            TableName: !Ref CrossingsTable
+        - SNSPublishMessagePolicy:
+            TopicName: !GetAtt ConvoyAlertTopic.TopicName
+
+  ConvoyTimerStateMachine:
+    Type: AWS::Serverless::StateMachine
+    Properties:
+      DefinitionUri: statemachine/convoy_timer.asl.json
+      DefinitionSubstitutions:
+        CheckCrossingFunctionArn: !GetAtt CheckCrossingFunction.Arn
+        EscalateCrossingFunctionArn: !GetAtt EscalateCrossingFunction.Arn
+      Policies:
+        - LambdaInvokePolicy:
+            FunctionName: !Ref CheckCrossingFunction
+        - LambdaInvokePolicy:
+            FunctionName: !Ref EscalateCrossingFunction
+
+  StartCrossingFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: backend/
+      Handler: handlers.convoy_switch.start_crossing_handler
+      Environment:
+        Variables:
+          CONVOY_STATE_MACHINE_ARN: !Ref ConvoyTimerStateMachine
+      Policies:
+        - DynamoDBCrudPolicy:
+            TableName: !Ref CrossingsTable
+        - StepFunctionsExecutionPolicy:
+            StateMachineName: !GetAtt ConvoyTimerStateMachine.Name
+      Events:
+        StartCrossing:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref HimPathApi
+            Path: /crossings/start
+            Method: POST
+
+  CheckinCrossingFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: backend/
+      Handler: handlers.convoy_switch.checkin_crossing_handler
+      Policies:
+        - DynamoDBCrudPolicy:
+            TableName: !Ref CrossingsTable
+      Events:
+        CheckinCrossing:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref HimPathApi
+            Path: /crossings/checkin
+            Method: POST
+
+  GetCrossingFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: backend/
+      Handler: handlers.convoy_switch.get_crossing_handler
+      Policies:
+        - DynamoDBReadPolicy:
+            TableName: !Ref CrossingsTable
+      Events:
+        GetCrossing:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref HimPathApi
+            Path: /crossings/{crossing_id}
+            Method: GET
+
+Outputs:
+  ApiEndpoint:
+    Description: Base URL for HimPath HTTP API
+    Value: !Sub "https://${HimPathApi}.execute-api.${AWS::Region}.amazonaws.com"
+  ConvoyStateMachineArn:
+    Description: Step Functions ARN for dead-zone convoy timer
+    Value: !Ref ConvoyTimerStateMachine
+  HazardsTableName:
+    Description: DynamoDB table storing TTL-expiring road hazards
+    Value: !Ref HazardsTable
