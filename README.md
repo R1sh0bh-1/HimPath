@@ -1,5 +1,7 @@
 # HimPath
 
+**Live Demo:** [HimPath | Winter Black-Ice, Fog & Convoy Safety Copilot](https://himpath.amplify.app/)
+
 Winter black-ice, highway fog visibility, and dead-zone convoy safety copilot built for Indian winter travel on AWS.
 
 Standard city weather forecasts miss mountain pass elevation drops and sunset freeze-thaw windows, where afternoon snowmelt refreezes into invisible black ice after 5 PM. In the North Indian plains, dense dawn radiation fog drops expressway visibility under 150 meters in localized pockets. HimPath models road segments individually, warns drivers hands-free in English and Hindi, verifies road photos with privacy redaction, and runs an autonomous Step Functions safety timer in cellular dead zones.
