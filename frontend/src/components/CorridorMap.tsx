@@ -120,7 +120,7 @@ export default function CorridorMap({
   return (
     <div
       ref={containerRef}
-      className="h-[380px] w-full rounded-xl border border-slate-800 bg-slate-950"
+      className="relative z-0 isolate h-[380px] w-full rounded-xl border border-slate-800 bg-slate-950"
     />
   );
 }
